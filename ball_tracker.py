@@ -1,4 +1,3 @@
-# version: 5
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
