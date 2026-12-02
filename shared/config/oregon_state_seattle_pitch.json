@@ -1,0 +1,70 @@
+{
+  "source_video": "Oregon State vs Seattle University 9.23.26 - Angle 1.mp4",
+  "frame_size": [1920, 1080],
+  "references": [
+    {
+      "seconds": 0,
+      "edges": {
+        "far_touchline": [[0, 244], [1919, 233]],
+        "near_touchline": [[1919, 1009], [0, 1047]]
+      }
+    },
+    {
+      "seconds": 470,
+      "edges": {
+        "far_touchline": [[850, 250], [1919, 299]],
+        "near_touchline": [[360, 1079], [0, 1008]],
+        "left_goal_line": [[0, 572], [850, 250]]
+      }
+    },
+    {
+      "seconds": 790,
+      "edges": {
+        "far_touchline": [[0, 274], [1302, 203]],
+        "near_touchline": [[1919, 959], [1305, 1079]],
+        "right_goal_line": [[1302, 203], [1865, 422]]
+      }
+    },
+    {
+      "seconds": 1800,
+      "edges": {
+        "far_touchline": [[0, 166], [1752, 126]],
+        "near_touchline": [[1919, 926], [0, 1077]],
+        "right_goal_line": [[1752, 126], [1919, 196]]
+      }
+    },
+    {
+      "seconds": 3300,
+      "edges": {
+        "far_touchline": [[137, 300], [1840, 299]],
+        "near_touchline": [[1919, 907], [0, 896]],
+        "left_goal_line": [[0, 367], [137, 300]],
+        "right_goal_line": [[1840, 299], [1919, 334]]
+      }
+    },
+    {
+      "seconds": 4200,
+      "edges": {
+        "far_touchline": [[453, 200], [1919, 255]],
+        "near_touchline": [[1045, 1079], [0, 933]],
+        "left_goal_line": [[57, 362], [453, 200]]
+      }
+    },
+    {
+      "seconds": 7310,
+      "edges": {
+        "far_touchline": [[0, 249], [1226, 188]],
+        "near_touchline": [[1919, 906], [1015, 1079]],
+        "right_goal_line": [[1226, 188], [1785, 401]]
+      }
+    },
+    {
+      "seconds": 7500,
+      "edges": {
+        "far_touchline": [[543, 229], [1919, 269]],
+        "near_touchline": [[1140, 1079], [0, 881]],
+        "left_goal_line": [[58, 425], [543, 229]]
+      }
+    }
+  ]
+}
