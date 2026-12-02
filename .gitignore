@@ -1,1 +1,9 @@
-test_videos/*.mp4
+__pycache__/
+*venv
+yolo26*.pt
+test_videos/*
+!test_videos/.gitkeep
+AI_training/ball_dataset/*
+!AI_training/ball_dataset/.gitkeep
+verification/*
+!verification/*.py
