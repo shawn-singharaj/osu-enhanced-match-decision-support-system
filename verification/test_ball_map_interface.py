@@ -11,7 +11,7 @@
 # labels come from the Label Studio JSON export of verification/frames, saved next to the video as <video name>_labels.json
 #   (test_1.mp4 -> test_1_labels.json)
 # the frame number is read from the image name suffix, e.g. 0001de19-test_1_000960.jpg -> frame 960
-# usage: python verification/test_ball_map_interface.py --start 600
+# usage: python verification/test_ball_map_interface.py --video test_1.mp4 --start 600  
 
 import argparse
 import json
