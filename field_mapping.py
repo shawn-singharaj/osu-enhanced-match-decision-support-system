@@ -8,7 +8,7 @@ import time
 import numpy as np
 import cv2
 
-VIDEO = "FieldBorders.mp4"
+VIDEO = "OSUshortclip_2alllines.mp4"
 OUTPUT = "field_mapping_out.mp4"
 
 MAX_HORIZONTAL_ANGLE = 15      # degrees from horizontal; sidelines ~0-10, goal lines ~20+, halfway line ~80
@@ -17,6 +17,8 @@ L_GOALLINE_MIN_ANGLE = 15 # steeper than sidelines
 L_GOALLINE_MAX_ANGLE = 45 # flatter than halfway line
 R_GOALLINE_MIN_ANGLE = 135
 R_GOALLINE_MAX_ANGLE = 165
+HALFWAY_MIN_ANGLE = 80
+HALFWAY_MAX_ANGLE = 100
 
 cap = cv2.VideoCapture(VIDEO)
 fps = cap.get(cv2.CAP_PROP_FPS)
@@ -125,15 +127,18 @@ def find_sidelines(field, segs):
     near = max(near_cands)[1:] if near_cands else None
     return far, near
 
-def find_goalines(far_line, segs):
+def find_vertlines(far_line, segs):
     # take segments, filter by vertical lines, create line equation x = my + b, see if line touches both sidelines, return that, handle if one goaline too
+    # handle halfway line, too.
     if segs is None or far_line is None:
-        return None, None
+        return None, None, None
 
-    right_cands, left_cands = [], []
+    right_cands, left_cands, half_cands = [], [], []
     for x1, y1, x2, y2 in segs.reshape(-1, 4):  # resize for OpenCV
         angle =  abs(np.degrees(np.arctan2(y2 - y1, x2 - x1)))
-        if not is_goaline(angle):
+        is_goal = is_goaline(angle)
+        is_half = is_halfline(angle)
+        if not (is_goal or is_half):
             continue
         # x = my + b for vertical lines
         m = (x2 - x1) / (y2 - y1 + 1e-6)
@@ -148,20 +153,25 @@ def find_goalines(far_line, segs):
 
         mf, bf = far_line
         y_sideline = mf * x_top + bf
-        touches_sideline = abs(y_top - y_sideline) < TOUCH_TOL
+        touches_sideline = y_top - y_sideline < TOUCH_TOL   # reaches OR crosses the sideline
         # if our endpoint touches the far sideline
         if not touches_sideline:
             continue
 
-        # right or left goal line?
-        if m > 0:
-            right_cands.append((x_top, m, b)) 
-        elif m < 0:
-            left_cands.append((x_top, m, b))
+        if is_goal:
+            # right or left goal line?
+            if m > 0:
+                right_cands.append((x_top, m, b)) 
+            elif m < 0:
+                left_cands.append((x_top, m, b))
+
+        elif is_half:
+            half_cands.append((np.hypot(x2 - x1, y2 - y1), m, b)) # store length
 
     right = max(right_cands)[1:] if right_cands else None
     left = min(left_cands)[1:] if left_cands else None
-    return right, left
+    half = max(half_cands)[1:] if half_cands else None
+    return right, left, half
 
 def is_goaline(angle):
     if L_GOALLINE_MIN_ANGLE <= angle <= L_GOALLINE_MAX_ANGLE:
@@ -170,6 +180,12 @@ def is_goaline(angle):
     elif R_GOALLINE_MIN_ANGLE <= angle <= R_GOALLINE_MAX_ANGLE:
         return True
 
+    return False
+
+def is_halfline(angle):
+    if HALFWAY_MIN_ANGLE <= angle <= HALFWAY_MAX_ANGLE:
+        return True
+    
     return False
 
 # Where line crosses the middle column, single number that summarizes the line's position
@@ -222,8 +238,8 @@ def draw_goalline(frame, line, far_line, color):
     global goal_line_drawn
     goal_line_drawn += 1
 
-far_line = near_line = right_line = left_line = None
-far_missing = near_missing = right_missing = left_missing = 0
+far_line = near_line = right_line = left_line = half_line= None
+far_missing = near_missing = right_missing = left_missing = half_missing = 0
 start_time = time.perf_counter()
 i = 0
 while i < 1000:
@@ -240,17 +256,20 @@ while i < 1000:
     far_line = None if far_missing > MAX_MISSING else smooth(far_line, far, SIDELINE_JUMP, y_at_center)
     near_line = None if near_missing > MAX_MISSING else smooth(near_line, near, SIDELINE_JUMP, y_at_center)
 
-    right, left = find_goalines(far_line, segs)
+    right, left, half = find_vertlines(far_line, segs)
 
     right_missing = 0 if right is not None else right_missing + 1
     left_missing = 0 if left is not None else left_missing + 1
+    half_missing = 0 if half is not None else half_missing + 1
     right_line = None if right_missing > MAX_MISSING else smooth(right_line, right, GOALLINE_JUMP, x_at_middle_row)
     left_line = None if left_missing > MAX_MISSING else smooth(left_line, left, GOALLINE_JUMP, x_at_middle_row)
+    half_line = None if half_missing > MAX_MISSING else smooth(half_line, half, GOALLINE_JUMP, x_at_middle_row)
 
     draw_sideline(frame, far_line, (0, 0, 255))   # red = far sideline
     draw_sideline(frame, near_line, (255, 0, 0))  # blue = near sideline
-    draw_goalline(frame, right_line, far_line, (0, 255, 255))  # yellow
-    draw_goalline(frame, left_line, far_line, (255, 0, 255))
+    draw_goalline(frame, right_line, far_line, (0, 255, 255))  # yellow = left
+    draw_goalline(frame, left_line, far_line, (255, 0, 255))    # pink = left
+    draw_goalline(frame, half_line, far_line, (255, 255, 255))  # white = halfway
 
     out.write(frame)
     i += 1
