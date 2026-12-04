@@ -80,6 +80,7 @@ def white_on_grass(frame, hsv, field):
     lines = cv2.bitwise_and(bright, low_sat)
     return cv2.bitwise_and(lines, lines, mask=field)
 
+# Return detected line segments in the video
 def detect_segments(frame):
     # convert BGR to HSV to mask colors
     hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
@@ -270,18 +271,18 @@ def collect_points(far_line, near_line, left_line, half_line, right_line):
         (near_line, right_line, (L,     W)),   # near-right corner
     ]
     img_pts, world_pts = [], []
-    for side, vert, world in pairs:
+    for side, vert, world in pairs: # keep only pairs visible in frame
         p = intersect(side, vert)
         if p is not None:
-            img_pts.append(p)
-            world_pts.append(world)
+            img_pts.append(p) # screen position
+            world_pts.append(world) # matching field position
     return np.float32(img_pts).reshape(-1, 2), np.float32(world_pts).reshape(-1, 2)
 
 # World (meters) -> image (pixels) homography, or None if there aren't enough points.
 def compute_homography(img_pts, world_pts):
     if len(img_pts) < 4:
         return None
-    H, _ = cv2.findHomography(world_pts, img_pts)  # "from" world, "to" image
+    H, _ = cv2.findHomography(world_pts, img_pts)  # "from" world, "to" image, solve for H (3x3 matrix)
     return H
 
 # Projects world points (meters) into the image with H. pts: list of (x, y). Returns (N, 2) pixels.
@@ -395,20 +396,29 @@ while i < 1000:
     # homography: recompute from the lines when there are 4+ points. Otherwise carry the last one
     # forward with the camera motion: world -> prev image (H), then prev image -> this image (M).
     new_H = compute_homography(img_pts, world_pts)
+    status = "none"  # no homography yet
     if new_H is not None:
         H = new_H
         H_frames += 1
+        status = "computed"
     elif H is not None:
+        status = "held"  # tracking failed this frame; reusing the last H as-is
         M = track_camera(prev_gray, gray)
         if M is not None:
             H = M @ H # chain motion onto previous H. Prev H maps world -> last frame and M maps last frame
             H = anchor_to_halfway(H, intersect(far_line, half_line), intersect(near_line, half_line))
             H_tracked += 1
+            status = "propagated"
     prev_gray = gray
 
     if H is not None:
         draw_grid(frame, H)
         draw_markings(frame, H)
+
+    # frame number + homography status in the top-left corner, for verification
+    label = f"Frame {i}  H: {status}"
+    cv2.rectangle(frame, (10, 10), (520, 60), (0, 0, 0), -1)  # black box so the text is readable
+    cv2.putText(frame, label, (20, 47), cv2.FONT_HERSHEY_SIMPLEX, 1.1, (255, 255, 255), 2, cv2.LINE_AA)
 
     out.write(frame)
     i += 1
