@@ -1,9 +1,3 @@
-"""
-Goal: Homography
-Limitations: Not all marked lines are always in frame, need to figure out how to "estimate it", eventually create our own grid
-Claude says we use homography.
-"""
-
 import time
 import numpy as np
 import cv2
@@ -36,7 +30,22 @@ SIDELINE_JUMP = 0.08 * h
 
 MIN_GOALLINE_LENGTH = w // 6
 
+# pitch size in meters (world coordinates). Origin = far-left corner,
+# x runs along the sidelines (0 -> L), y runs toward the camera (0 -> W)
+YARD = 0.9144
+L = 115 * YARD   # length, goal line to goal line (105.16 m)
+W = 75 * YARD    # width, sideline to sideline (68.58 m)
+
+# standard markings (NCAA / FIFA), used to check the homography; these are NOT used to build it
+BOX_DEPTH = 18 * YARD        # penalty area depth from goal line (16.46 m)
+BOX_WIDTH = 44 * YARD        # penalty area width (40.23 m)
+SIX_DEPTH = 6 * YARD         # goal area depth (5.49 m)
+SIX_WIDTH = 20 * YARD        # goal area width (18.29 m)
+CIRCLE_RADIUS = 10 * YARD    # center circle (9.14 m)
+GRID_STEP = 5                # meters between grid lines
+
 goal_line_drawn = 0
+sideline_drawn = 0
 
 # Returns solid white silhouette of pitch
 def filter_grass(hsv):
@@ -214,32 +223,138 @@ def draw_sideline(frame, line, color):
         return
     m, b = line
     cv2.line(frame, (0, int(b)), (w, int(m * w + b)), color, 3)  # extend across the frame
+    global sideline_drawn
+    sideline_drawn += 1
 
-def draw_goalline(frame, line, far_line, color):
+# Where a sideline (y = ms*x + bs) meets a vertical line (x = mv*y + bv). Returns (x, y) in pixels,
+# which may be off-screen, or None if either line is missing or they're parallel.
+def intersect(side, vert):
+    if side is None or vert is None:
+        return None
+    ms, bs = side
+    mv, bv = vert
+    # substitute x into the sideline equation: y = ms*(mv*y + bv) + bs  ->  solve for y
+    denom = 1 - ms * mv
+    if abs(denom) < 1e-6:  # 0 would mean the two lines are parallel (never meet)
+        return None
+    y = (ms * bv + bs) / denom
+    x = mv * y + bv
+    return (x, y)
+
+def draw_vertline(frame, line, far_line, color):
     if line is None:
         return
-    mg, bg = line  # goal line: x = mg*y + bg
+    mv, bv = line  # vertical line: x = mv*y + bv
 
-    # start at the corner flag: where the goal line meets the far sideline (y = mf*x + bf).
-    # substitute x into the sideline equation: y = mf*(mg*y + bg) + bf  ->  solve for y
-    y_start = 0
-    if far_line is not None:
-        mf, bf = far_line
-        denom = 1 - mf * mg
-        if abs(denom) > 1e-6:  # 0 would mean the two lines are parallel (never meet)
-            y_start = (mf * bg + bf) / denom
-    x_start = mg * y_start + bg
+    # start where it meets the far sideline (corner flag for goal lines); top of frame if unknown
+    start = intersect(far_line, line)
+    if start is None:
+        start = (bv, 0)
 
     # end at the bottom of the frame; cv2.line clips anything off-screen
-    y_end = h
-    x_end = mg * y_end + bg
-    
-    cv2.line(frame, (int(x_start), int(y_start)), (int(x_end), int(y_end)), color, 3)
+    end = (mv * h + bv, h)
+
+    cv2.line(frame, (int(start[0]), int(start[1])), (int(end[0]), int(end[1])), color, 3)
     global goal_line_drawn
     goal_line_drawn += 1
 
+# Pairs every sideline/vertical-line intersection visible this frame with its world position (meters).
+# Returns (img_pts, world_pts) as float32 arrays of shape (N, 2), same order; N can be 0-6.
+def collect_points(far_line, near_line, left_line, half_line, right_line):
+    pairs = [
+        (far_line,  left_line,  (0,     0)),   # far-left corner
+        (near_line, left_line,  (0,     W)),   # near-left corner
+        (far_line,  half_line,  (L / 2, 0)),   # far end of halfway line
+        (near_line, half_line,  (L / 2, W)),   # near end of halfway line
+        (far_line,  right_line, (L,     0)),   # far-right corner
+        (near_line, right_line, (L,     W)),   # near-right corner
+    ]
+    img_pts, world_pts = [], []
+    for side, vert, world in pairs:
+        p = intersect(side, vert)
+        if p is not None:
+            img_pts.append(p)
+            world_pts.append(world)
+    return np.float32(img_pts).reshape(-1, 2), np.float32(world_pts).reshape(-1, 2)
+
+# World (meters) -> image (pixels) homography, or None if there aren't enough points.
+def compute_homography(img_pts, world_pts):
+    if len(img_pts) < 4:
+        return None
+    H, _ = cv2.findHomography(world_pts, img_pts)  # "from" world, "to" image
+    return H
+
+# Projects world points (meters) into the image with H. pts: list of (x, y). Returns (N, 2) pixels.
+def world_to_image(H, pts):
+    return cv2.perspectiveTransform(np.float32(pts).reshape(-1, 1, 2), H).reshape(-1, 2)
+
+# Draws a polyline given in world meters. A homography maps straight lines to straight lines,
+# so straight edges only need their endpoints projected; curves need sampled points.
+def draw_world_polyline(frame, H, pts, color, thickness=1, closed=False):
+    img = world_to_image(H, pts).round().astype(np.int32)
+    cv2.polylines(frame, [img], closed, color, thickness)
+
+def draw_grid(frame, H, color=(200, 200, 200)):
+    for x in np.arange(0, L + 0.01, GRID_STEP):
+        draw_world_polyline(frame, H, [(x, 0), (x, W)], color)
+    for y in np.arange(0, W + 0.01, GRID_STEP):
+        draw_world_polyline(frame, H, [(0, y), (L, y)], color)
+
+# Penalty areas, goal areas and center circle projected from their known sizes.
+# If these land on the painted markings, the homography is right.
+def draw_markings(frame, H, color=(0, 255, 0)):
+    for goal_x, d in ((0, 1), (L, -1)):  # d points from each goal line into the field
+        for depth, width in ((BOX_DEPTH, BOX_WIDTH), (SIX_DEPTH, SIX_WIDTH)):
+            top, bot = (W - width) / 2, (W + width) / 2
+            draw_world_polyline(frame, H, [(goal_x, top), (goal_x + d * depth, top),
+                                           (goal_x + d * depth, bot), (goal_x, bot)], color, 2)
+    angles = np.linspace(0, 2 * np.pi, 72)
+    circle = [(L / 2 + CIRCLE_RADIUS * np.cos(a), W / 2 + CIRCLE_RADIUS * np.sin(a)) for a in angles]
+    draw_world_polyline(frame, H, circle, color, 2, closed=True)
+
+# Camera motion between two frames as an image -> image homography M (prev pixels -> current pixels),
+# or None if tracking fails. Moving players and crowd are rejected as outliers by RANSAC.
+def track_camera(prev_gray, gray):
+    if prev_gray is None:
+        return None
+    # whole frame minus the black stabilization borders: the camera only rotates/zooms from a fixed
+    # spot, so one homography fits everything static (stands, ad boards, buildings have strong corners)
+    valid = cv2.erode((prev_gray > 15).astype(np.uint8) * 255, np.ones((15, 15), np.uint8))
+    pts = cv2.goodFeaturesToTrack(prev_gray, maxCorners=500, qualityLevel=0.01,
+                                  minDistance=10, mask=valid)
+    if pts is None or len(pts) < 20:
+        return None
+    nxt, status, _ = cv2.calcOpticalFlowPyrLK(prev_gray, gray, pts, None)  # where each corner moved
+    good = status.reshape(-1) == 1
+    if good.sum() < 20:
+        return None
+    M, inliers = cv2.findHomography(pts[good], nxt[good], cv2.RANSAC, 3.0)
+    if M is None or inliers.sum() < 20:
+        return None
+    return M
+
+# Tracking drifts over long gaps. When the halfway line is detected, shift the tracked H so its
+# halfway line lands on the detected one: each halfway end, plus a point 20 m away on the same
+# sideline, moves by that end's error. Tracking keeps the scale; the detection fixes the position.
+def anchor_to_halfway(H, far_half, near_half):
+    if far_half is None or near_half is None:
+        return H
+    world, img = [], []
+    for side_y, detected in ((0, far_half), (W, near_half)):
+        tracked = world_to_image(H, [(L / 2, side_y)])[0]
+        error = np.float32(detected) - tracked
+        for x in (L / 2, L / 2 + 20):
+            world.append((x, side_y))
+            img.append(world_to_image(H, [(x, side_y)])[0] + error)
+    return cv2.findHomography(np.float32(world), np.float32(img))[0]
+
+# MAIN LOOP
 far_line = near_line = right_line = left_line = half_line= None
 far_missing = near_missing = right_missing = left_missing = half_missing = 0
+H = None
+H_frames = 0       # frames with a freshly computed (line-based) homography
+H_tracked = 0      # frames where H was carried forward by camera tracking
+prev_gray = None
 start_time = time.perf_counter()
 i = 0
 while i < 1000:
@@ -247,6 +362,7 @@ while i < 1000:
     if not ok:
         break
 
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)  # before any drawing, for camera tracking so its not a feature
     field, segs = detect_segments(frame)
     far, near = find_sidelines(field, segs)
 
@@ -267,9 +383,32 @@ while i < 1000:
 
     draw_sideline(frame, far_line, (0, 0, 255))   # red = far sideline
     draw_sideline(frame, near_line, (255, 0, 0))  # blue = near sideline
-    draw_goalline(frame, right_line, far_line, (0, 255, 255))  # yellow = left
-    draw_goalline(frame, left_line, far_line, (255, 0, 255))    # pink = left
-    draw_goalline(frame, half_line, far_line, (255, 255, 255))  # white = halfway
+    draw_vertline(frame, right_line, far_line, (0, 255, 255))  # yellow = left
+    draw_vertline(frame, left_line, far_line, (255, 0, 255))    # pink = left
+    draw_vertline(frame, half_line, far_line, (255, 255, 255))  # white = halfway
+
+    # image <-> world point pairs for the homography; green dots to check them by eye
+    img_pts, world_pts = collect_points(far_line, near_line, left_line, half_line, right_line)
+    for x, y in img_pts:
+        cv2.circle(frame, (int(x), int(y)), 10, (0, 255, 0), -1)  # off-screen ones are clipped
+
+    # homography: recompute from the lines when there are 4+ points. Otherwise carry the last one
+    # forward with the camera motion: world -> prev image (H), then prev image -> this image (M).
+    new_H = compute_homography(img_pts, world_pts)
+    if new_H is not None:
+        H = new_H
+        H_frames += 1
+    elif H is not None:
+        M = track_camera(prev_gray, gray)
+        if M is not None:
+            H = M @ H # chain motion onto previous H. Prev H maps world -> last frame and M maps last frame
+            H = anchor_to_halfway(H, intersect(far_line, half_line), intersect(near_line, half_line))
+            H_tracked += 1
+    prev_gray = gray
+
+    if H is not None:
+        draw_grid(frame, H)
+        draw_markings(frame, H)
 
     out.write(frame)
     i += 1
@@ -277,4 +416,6 @@ while i < 1000:
 cap.release()
 out.release()
 print(f"Processing time: {time.perf_counter() - start_time:.4f} s")
-print(f"Frames that goal line was drawn: {goal_line_drawn}")
+print(f"Frames that vertical line was drawn: {goal_line_drawn}")
+print(f"Frames that side line was drawn: {sideline_drawn}")
+print(f"Frames with a fresh homography: {H_frames} of {i}, carried by camera tracking: {H_tracked}")
